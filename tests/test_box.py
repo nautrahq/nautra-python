@@ -106,13 +106,11 @@ class Tests(unittest.TestCase):
         asyncio.run(main())
 
     def test_leaves_nothing_behind(self):
-        def left():
-            return {p.name for p in Path(tempfile.gettempdir()).glob("nautra-*")}
-        before = left()
-        sh("exit 1", env={"A": "b"})
-        with Box(IMAGE).start("sleep", "60"):
-            pass
-        self.assertEqual(left(), before)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tempfile, "tempdir", d):
+            with Box(IMAGE).start("sleep", "60"):
+                self.assertEqual(len(list(Path(d).iterdir())), 1)
+            sh("exit 1", env={"A": "b"})
+            self.assertEqual(list(Path(d).iterdir()), [])
 
     def test_says_what_is_wrong(self):
         for wrong in ({"image": "--privileged"}, {"image": ""}, {"env": {"A B": "c"}}, {"env": {"A": "\0"}}, {"volumes": [Volume("/a", "/b:rw")]}, {"volumes": [Volume("/a", "b")]},
