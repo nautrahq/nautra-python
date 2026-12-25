@@ -104,6 +104,8 @@ class Box:
         for name, value in [*self._env.items(), *((s.name, s.value) for s in self._secrets)]:
             if not _NAME.match(name):
                 raise ValueError(f"not the name of a variable: {name!r}")
+            if not isinstance(value, str):
+                raise TypeError(f"the value of {name} is not a string")
             if "\0" in value:
                 raise ValueError(f"the value of {name} has a NUL in it")
         for v in volumes:
@@ -146,8 +148,8 @@ class Box:
             finally:
                 if process.returncode is None:
                     process.kill()
-                    await process.wait()
-            return run.result(process.returncode, out, err)
+                code = await process.wait()
+            return run.result(code, out, err)
         finally:
             run.close()
 
@@ -157,7 +159,7 @@ class Box:
 
 
 class Process:
-    """A running program. Read ``stdout`` and ``stderr`` as it writes them; what is not read may hold it up.
+    """A running program. Read ``stdout`` and ``stderr`` as it writes them; what is not read may hold it up until :meth:`wait`.
 
     As a context manager it ends the program at the end of the block, if it still runs.
     """
@@ -249,7 +251,8 @@ class _Run:
                 if entry.get("kind") == "run":
                     ended = entry
                 elif entry.get("decision") == "deny":
-                    refusals.append(Refusal(entry["kind"], str(entry.get("name") or entry.get("host") or entry.get("address") or entry.get("path") or ""), entry.get("port"), entry.get("reason")))
+                    target = next((entry[k] for k in ("name", "host", "address", "path") if entry.get(k)), "")
+                    refusals.append(Refusal(entry["kind"], target, entry.get("port"), entry.get("reason")))
         # The guest may exit with any of nautra's own codes. That it ran is in the record alone.
         if ended is None or ended.get("decision") == "deny":
             said = [line.removeprefix("nautra: ") for line in err.decode("utf-8", "replace").splitlines() if line.startswith("nautra: ")]

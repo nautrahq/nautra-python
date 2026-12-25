@@ -49,6 +49,17 @@ class Tests(unittest.TestCase):
             self.assertEqual(p.wait().exit_code, 0)
             self.assertFalse(p.is_running)
 
+    def test_wait_takes_what_was_not_read(self):
+        with Box(IMAGE).start("sh", "-c", "cat; head -c 1000000 /dev/zero; head -c 1000000 /dev/zero >&2") as p:  # and closes the input
+            r = p.wait()
+            self.assertEqual((len(r.stdout), len(r.stderr)), (1_000_000, 1_000_000))
+            self.assertIs(p.wait(), r)
+        with Box(IMAGE).start("sh", "-c", "exit 5") as p:
+            p.stdout.read()
+            time.sleep(0.2)
+            p.terminate()  # too late
+            self.assertEqual(p.wait().exit_code, 5)
+
     def test_mounts_to_read_unless_said(self):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "f").write_text("here")
@@ -117,6 +128,8 @@ class Tests(unittest.TestCase):
                       {"network": [""]}, {"secrets": [Secret("NAUTRA_HOME", "a.example", "x")]}, {"memory_mib": 0}, {"timeout": 0}):
             with self.subTest(wrong), self.assertRaises(ValueError):
                 Box(**{"image": IMAGE, **wrong})
+        with self.assertRaises(TypeError):
+            Box(IMAGE, env={"A": 5})
         with self.assertRaises(BinaryNotFound):
             Box(IMAGE, nautra="/nowhere/nautra").run("true")
 
