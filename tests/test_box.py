@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: Apache-2.0
+import asyncio
+import http.server
+import os
+import tempfile
+import threading
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest import mock
+
+from nautra import BinaryNotFound, Box, RunRefused, Secret, Terminated, Volume
+
+IMAGE = "mirror.gcr.io/library/busybox:1.37"
+
+
+def sh(script, **grants):
+    return Box(IMAGE, **grants).run("sh", "-c", script)
+
+
+class Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        Box(IMAGE).run("true")  # fetches the image
+
+    def test_gives_variables_as_they_are(self):
+        env = {"PLAIN": "nautra", "ODD": " a \"b\" $HOME #c ", "EMPTY": "", "LINES": "one\ntwo\r\n", "KANJI": "潮"}
+        r = sh("".join(f'printf "%s|" "${k}";' for k in env), env=env)
+        self.assertEqual(r.text, "".join(f"{v}|" for v in env.values()))
+
+    def test_gives_the_exit_code_and_standard_error(self):
+        r = sh("echo leaving >&2; exit 7")
+        self.assertEqual((r.exit_code, r.stdout, r.stderr), (7, b"", b"leaving\n"))
+        self.assertEqual([sh(f"exit {n}").exit_code for n in (124, 125)], [124, 125])  # nautra's own codes, but the program's here
+        self.assertEqual(Box(IMAGE).run("/bin/none").exit_code, 127)
+
+    def test_takes_a_large_input_whole(self):
+        data = bytes(range(256)) * 12000
+        self.assertEqual(Box(IMAGE).run("cat", input=data).stdout, data)
+
+    def test_talks_while_it_runs(self):
+        with Box(IMAGE).start("sh", "-c", 'while read l; do echo "<$l>"; done') as p:
+            for word in (b"one", b"two"):
+                p.stdin.write(word + b"\n")
+                self.assertEqual(p.stdout.readline(), b"<" + word + b">\n")
+            self.assertTrue(p.is_running)
+            self.assertEqual(p.wait().exit_code, 0)
+            self.assertFalse(p.is_running)
+
+    def test_mounts_to_read_unless_said(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "f").write_text("here")
+            self.assertEqual(sh("cat f; echo x > new", volumes=[Volume(d, "/data")], workdir="/data").text, "here")
+            self.assertFalse(Path(d, "new").exists())
+            sh("echo x > /data/new", volumes=[Volume(d, "/data", writable=True)])
+            self.assertEqual(Path(d, "new").read_text(), "x\n")
+
+    def test_ends_at_its_deadline(self):
+        r = sh("echo a; sleep 20", timeout=0.5)
+        self.assertEqual((r.exit_code, r.timed_out, r.stdout), (124, True, b"a\n"))
+
+    def test_says_why_a_run_is_refused(self):
+        with self.assertRaisesRegex(RunRefused, "nowhere"):
+            sh("true", volumes=[Volume("/nowhere", "/data")])
+        with self.assertRaises(RunRefused):
+            Box("/nowhere.wasm", wasm=True).run()
+
+    def test_reaches_only_what_it_is_granted(self):
+        r = sh("wget -qO- http://example.com/")
+        self.assertEqual(r.exit_code, 1)
+        self.assertIn(("lookup", "example.com"), [(x.kind, x.target) for x in r.refusals])
+        with server() as (port, seen):
+            name, address = f"inside.test:{port}", f"127.0.0.1:{port}"
+            fetch = f'wget -qO- --header "Authorization: $TOKEN" http://{name}/'
+            self.assertEqual(sh(fetch, network=[name, address], env={"TOKEN": "a"}).text, "pong\n")
+            self.assertEqual(seen, ["a"])
+            self.assertNotEqual(sh(fetch, network=[name]).exit_code, 0)  # a name alone does not lead to this machine
+            # the program does not hold a secret, and it does not go out unencrypted
+            secret = Secret("TOKEN", name, "the value")
+            r = sh("echo $TOKEN; " + fetch, network=[name, address], secrets=[secret])
+            self.assertRegex(r.text, r"\Anautra-secret-\w+\n\Z")
+            self.assertIn("unencrypted", r.refusals[-1].reason)
+            self.assertEqual(seen, ["a"])
+            self.assertNotIn("the value", repr(secret))
+
+    def test_can_be_ended_and_runs_several_at_once(self):
+        with Box(IMAGE).start("sleep", "60") as held:
+            with ThreadPoolExecutor(8) as pool:
+                self.assertEqual(list(pool.map(lambda n: sh(f"exit {n}").exit_code, range(16))), list(range(16)))
+            self.assertTrue(held.is_running)
+            held.terminate()
+            with self.assertRaises(Terminated):
+                held.wait()
+
+    def test_async(self):
+        async def main():
+            box = Box(IMAGE)
+            results = await asyncio.gather(*(box.run_async("cat", input=str(n)) for n in range(4)))
+            self.assertEqual([r.text for r in results], ["0", "1", "2", "3"])
+            began = time.monotonic()
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(box.run_async("sleep", "60"), 0.5)
+            self.assertLess(time.monotonic() - began, 5)
+        asyncio.run(main())
+
+    def test_leaves_nothing_behind(self):
+        def left():
+            return {p.name for p in Path(tempfile.gettempdir()).glob("nautra-*")}
+        before = left()
+        sh("exit 1", env={"A": "b"})
+        with Box(IMAGE).start("sleep", "60"):
+            pass
+        self.assertEqual(left(), before)
+
+    def test_says_what_is_wrong(self):
+        for wrong in ({"image": "--privileged"}, {"image": ""}, {"env": {"A B": "c"}}, {"env": {"A": "\0"}}, {"volumes": [Volume("/a", "/b:rw")]}, {"volumes": [Volume("/a", "b")]},
+                      {"network": [""]}, {"secrets": [Secret("NAUTRA_HOME", "a.example", "x")]}, {"memory_mib": 0}, {"timeout": 0}):
+            with self.subTest(wrong), self.assertRaises(ValueError):
+                Box(**{"image": IMAGE, **wrong})
+        with self.assertRaises(BinaryNotFound):
+            Box(IMAGE, nautra="/nowhere/nautra").run("true")
+
+
+class server:
+    """A server on this machine, which nautra finds by the name inside.test."""
+
+    def __enter__(self):
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers["Authorization"])
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"pong\n")
+
+            def log_message(self, *_):
+                pass
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.names = mock.patch.dict(os.environ, NAUTRA_TEST_RESOLVE="inside.test=127.0.0.1")  # nautra's own hook for tests
+        self.names.start()
+        return self.http.server_port, seen
+
+    def __exit__(self, *_):
+        self.names.stop()
+        self.http.shutdown()
+        self.http.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

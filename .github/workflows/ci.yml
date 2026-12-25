@@ -1,0 +1,27 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm], version: ["3.10", "3.14"] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.version }}" }
+      - name: Install nautra
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/nautrahq/nautra/v0.9.0/scripts/install.sh | NAUTRA_INSTALL_DIR="$HOME/nautra" sh -s -- 0.9.0
+          echo "$HOME/nautra" >> "$GITHUB_PATH"
+      - run: PYTHONPATH=src python -m unittest discover -s tests -v
+      - name: The wheel works by itself
+        run: |
+          pip install -q build wheel
+          python scripts/wheels.py "$([ "$(uname -m)" = x86_64 ] && echo linux-x86_64 || echo linux-aarch64)"
+          python -m venv /tmp/v && /tmp/v/bin/pip install -q dist/*.whl
+          cd /tmp && PATH=/usr/bin:/bin /tmp/v/bin/python -c 'import nautra; r = nautra.Box("mirror.gcr.io/library/busybox:1.37").run("echo", "hi"); assert r.text == "hi\n", r'

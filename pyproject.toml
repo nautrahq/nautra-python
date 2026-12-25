@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nautra"
+version = "0.1.0"
+description = "Run Linux programs and WebAssembly from Python, with exactly what you grant them"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+classifiers = ["Development Status :: 3 - Alpha", "Operating System :: MacOS", "Operating System :: POSIX :: Linux", "Typing :: Typed"]
+
+[project.urls]
+Source = "https://github.com/nautrahq/nautra-python"
+Nautra = "https://github.com/nautrahq/nautra"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/nautra"]
+artifacts = ["src/nautra/_bin/*"] # which scripts/wheels.py puts there
+
+[tool.hatch.build.targets.sdist]
+exclude = ["src/nautra/_bin"]
