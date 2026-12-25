@@ -73,7 +73,8 @@ class Box:
         private network unless its address is given too: ``["wiki.internal:80", "10.0.0.7:80"]``. From a Linux image only
         HTTP and HTTPS leave, and only to names. In the box, ``localhost`` is the box.
     :param memory_mib: the most memory the program may use.
-    :param timeout: the most seconds a run may take, not counting the time to fetch the image.
+    :param timeout: the most seconds a run may take, not counting the time to fetch the image. The first run with one on a
+        machine may spend a few of them compiling nautra's kernel.
     :param nautra: the nautra to run, if not the one found by itself.
     """
 

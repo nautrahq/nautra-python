@@ -22,7 +22,8 @@ def sh(script, **grants):
 class Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        Box(IMAGE).run("true")  # fetches the image
+        Box(IMAGE, timeout=60).run("true")  # fetches the image, and compiles the kernel as a run with a deadline has it
+        Box(IMAGE).run("true")
 
     def test_gives_variables_as_they_are(self):
         env = {"PLAIN": "nautra", "ODD": " a \"b\" $HOME #c ", "EMPTY": "", "LINES": "one\ntwo\r\n", "KANJI": "潮"}
@@ -105,13 +106,11 @@ class Tests(unittest.TestCase):
         asyncio.run(main())
 
     def test_leaves_nothing_behind(self):
-        def left():
-            return {p.name for p in Path(tempfile.gettempdir()).glob("nautra-*")}
-        before = left()
-        sh("exit 1", env={"A": "b"})
-        with Box(IMAGE).start("sleep", "60"):
-            pass
-        self.assertEqual(left(), before)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tempfile, "tempdir", d):
+            with Box(IMAGE).start("sleep", "60"):
+                self.assertEqual(len(list(Path(d).iterdir())), 1)
+            sh("exit 1", env={"A": "b"})
+            self.assertEqual(list(Path(d).iterdir()), [])
 
     def test_says_what_is_wrong(self):
         for wrong in ({"image": "--privileged"}, {"image": ""}, {"env": {"A B": "c"}}, {"env": {"A": "\0"}}, {"volumes": [Volume("/a", "/b:rw")]}, {"volumes": [Volume("/a", "b")]},
