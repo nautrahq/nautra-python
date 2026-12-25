@@ -1,0 +1,56 @@
+name: Release
+# A tag vX.Y.Z makes the wheels, with nautra in them, and publishes it to PyPI, once a person has approved it (the environment `pypi`).
+# PyPI trusts this file in this repository, so there is no token to keep. A pull request that changes how the
+# package is made runs everything but the publishing.
+on:
+  push: { tags: ["v*"] }
+  pull_request: { paths: [.github/workflows/release.yml, pyproject.toml, scripts/wheels.py] }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.14" }
+      - name: Install nautra for the tests
+        shell: bash # which stops when the download fails
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/nautrahq/nautra/v0.9.1/scripts/install.sh | NAUTRA_INSTALL_DIR="$HOME/nautra" sh -s -- 0.9.1
+          echo "$HOME/nautra" >> "$GITHUB_PATH"
+      - name: The tag is the version of the package
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "v$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+      - run: PYTHONPATH=src python -m unittest discover -s tests
+      - name: Make a wheel for each platform, and the source
+        run: |
+          pip install -q build wheel twine
+          python scripts/wheels.py
+          python -m build --sdist
+          ls -l dist && test "$(ls dist/*.whl | wc -l)" = 3
+          twine check --strict dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: dist, path: dist, if-no-files-found: error }
+  try:
+    needs: build
+    strategy: { matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: dist, path: dist }
+      - run: |
+          python3 -m venv v && v/bin/pip install -q --no-index --find-links dist --only-binary :all: nautra
+          v/bin/python -c 'import nautra; r = nautra.Box("mirror.gcr.io/library/busybox:1.37").run("echo", "hi"); assert r.text == "hi\n", r'
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [build, try]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pypi
+    permissions: { id-token: write }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: dist, path: dist }
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
