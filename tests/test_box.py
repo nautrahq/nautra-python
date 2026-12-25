@@ -22,7 +22,8 @@ def sh(script, **grants):
 class Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        Box(IMAGE).run("true")  # fetches the image
+        Box(IMAGE, timeout=60).run("true")  # fetches the image, and compiles the kernel as a run with a deadline has it
+        Box(IMAGE).run("true")
 
     def test_gives_variables_as_they_are(self):
         env = {"PLAIN": "nautra", "ODD": " a \"b\" $HOME #c ", "EMPTY": "", "LINES": "one\ntwo\r\n", "KANJI": "潮"}
