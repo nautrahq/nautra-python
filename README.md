@@ -28,7 +28,7 @@ with box.start("python3", "-i") as process:                  # or talk to it
 
 ## What it needs
 
-It runs the `nautra` program, tested with 0.9.0: install it [as its documentation says](https://nautrahq.github.io/nautra/get-started/install/), or name it with `NAUTRA_BIN` or `Box(nautra=...)`. The wheels that `scripts/wheels.py` makes hold it. Python 3.10 or newer.
+It runs the `nautra` program, tested with 0.9.1: install it [as its documentation says](https://nautrahq.github.io/nautra/get-started/install/), or name it with `NAUTRA_BIN` or `Box(nautra=...)`. The wheels that `scripts/wheels.py` makes hold it. Python 3.10 or newer.
 
 - macOS on Apple silicon, or Linux on x86-64 or arm64.
 - Linux images are the `linux/arm64` ones on every machine. A WebAssembly program is run with `Box("app.wasm", wasm=True)`.

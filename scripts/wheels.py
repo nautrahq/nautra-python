@@ -13,7 +13,7 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
-NAUTRA = "0.9.0"
+NAUTRA = "0.9.1"
 PLATFORMS = {
     "linux-x86_64": "manylinux2014_x86_64.musllinux_1_1_x86_64",  # linked against nothing
     "linux-aarch64": "manylinux2014_aarch64.musllinux_1_1_aarch64",
