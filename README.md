@@ -48,6 +48,8 @@ An exit code other than 0 is not an error. `RunRefused` says that nautra did not
 
 `PYTHONPATH=src python3 -m unittest discover -s tests` runs the tests, with the `nautra` on `PATH` or in `NAUTRA_BIN`. `scripts/wheels.py` makes a wheel for each platform, with nautra in it.
 
+To release, set the version in `pyproject.toml` and push the tag `vX.Y.Z`. `.github/workflows/release.yml` tests, packs and, once a person has approved it, publishes to PyPI.
+
 The same box for other places: [nautra-ts](https://github.com/nautrahq/nautra-ts), [nautra-swift](https://github.com/nautrahq/nautra-swift) and [nautra-kotlin](https://github.com/nautrahq/nautra-kotlin) run inside an application, without the program; [nautra-ruby](https://github.com/nautrahq/nautra-ruby) and [nautra-go](https://github.com/nautrahq/nautra-go) run the program, as this does.
 
 Licensed under Apache-2.0, see `LICENSE` and `NOTICE`.
