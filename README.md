@@ -2,7 +2,9 @@
 
 Run Linux programs (arm64) and WebAssembly from Python with [Nautra](https://github.com/nautrahq/nautra), with exactly what you grant them. No container daemon, no root.
 
-**Pre-release.** It is not on PyPI yet: `pip install git+https://github.com/nautrahq/nautra-python`.
+`pip install nautra`
+
+**Pre-release.** What it offers may still change from one version to the next.
 
 ```python
 from nautra import Box, Secret, Volume
@@ -28,7 +30,7 @@ with box.start("python3", "-i") as process:                  # or talk to it
 
 ## What it needs
 
-It runs the `nautra` program, tested with 0.9.1: install it [as its documentation says](https://nautrahq.github.io/nautra/get-started/install/), or name it with `NAUTRA_BIN` or `Box(nautra=...)`. The wheels that `scripts/wheels.py` makes hold it. Python 3.10 or newer.
+It runs the `nautra` program. The wheels hold 0.9.1 of it, so there is nothing else to install. Without a wheel, as from the source, it takes the `nautra` on `PATH`. `NAUTRA_BIN` or `Box(nautra=...)` names another. Python 3.10 or newer.
 
 - macOS on Apple silicon, or Linux on x86-64 or arm64.
 - Linux images are the `linux/arm64` ones on every machine. A WebAssembly program is run with `Box("app.wasm", wasm=True)`.
