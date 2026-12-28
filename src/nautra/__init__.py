@@ -6,7 +6,7 @@
 '42\\n'
 """
 
-from ._box import Box, Process, Refusal, Result, Secret, Volume
+from ._box import Box, Process, Refusal, Result, Secret, Usage, Volume
 from ._errors import BinaryNotFound, NautraError, RunRefused, Terminated
 
-__all__ = ["BinaryNotFound", "Box", "NautraError", "Process", "Refusal", "Result", "RunRefused", "Secret", "Terminated", "Volume"]
+__all__ = ["BinaryNotFound", "Box", "NautraError", "Process", "Refusal", "Result", "RunRefused", "Secret", "Terminated", "Usage", "Volume"]

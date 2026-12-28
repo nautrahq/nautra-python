@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
@@ -51,6 +52,18 @@ class Refusal:
 
 
 @dataclass(frozen=True)
+class Usage:
+    """What a program used, as nautra measured it. Nautra's own work, such as translating a Linux program, is not in it."""
+
+    #: Seconds of the thread that ran it.
+    cpu: float = 0.0
+    #: Seconds with compiling or loading it: what ``timeout`` counts.
+    wall: float = 0.0
+    #: The most bytes it held at once. A Linux program's kernel is in it, so it may be more than ``memory_mib``.
+    memory_peak: int = 0
+
+
+@dataclass(frozen=True)
 class Result:
     exit_code: int
     stdout: bytes
@@ -58,6 +71,9 @@ class Result:
     #: Whether the box's ``timeout`` ended it. The exit code is then 124.
     timed_out: bool = False
     refusals: tuple[Refusal, ...] = ()
+    #: Whether it wrote more than the box's ``max_output``.
+    truncated: bool = False
+    usage: Usage = Usage()
 
     @property
     def text(self) -> str:
@@ -75,6 +91,8 @@ class Box:
     :param memory_mib: the most memory the program may use.
     :param timeout: the most seconds a run may take, not counting the time to fetch the image. The first run with one on a
         machine may spend a few of them compiling nautra's kernel.
+    :param max_output: how many bytes of ``stdout``, and as many of ``stderr``, a :class:`Result` holds. The program goes
+        on, and what it writes beyond that is let go. Without it a program that never stops writing fills this process's memory.
     :param nautra: the nautra to run, if not the one found by itself.
     """
 
@@ -90,6 +108,7 @@ class Box:
         memory_mib: int | None = None,
         timeout: float | None = None,
         workdir: str | None = None,
+        max_output: int | None = None,
         nautra: str | os.PathLike[str] | None = None,
     ) -> None:
         if isinstance(network, str):
@@ -98,6 +117,7 @@ class Box:
         self._env = dict(env or {})
         self._secrets = tuple(secrets)
         self._binary = nautra
+        self._max_output = max_output
         self._options = [] if wasm else ["--linux"]
         if not self._image or self._image.startswith("-"):
             raise ValueError(f"not an image: {self._image!r}")
@@ -129,14 +149,15 @@ class Box:
             if not (0 < timeout < math.inf):
                 raise ValueError("timeout is more than 0")
             self._options.append(f"--timeout={math.ceil(timeout * 1000)}ms")
+        if max_output is not None and max_output < 0:
+            raise ValueError("max_output is not less than 0")
         if workdir is not None:
             self._options.append(f"--workdir={workdir}")
 
     def run(self, *arguments: str, input: bytes | str = b"") -> Result:
         """Runs a program to its end and collects what it wrote. An exit code other than 0 is no error."""
         with self.start(*arguments) as process:
-            out, err = process._popen.communicate(_bytes(input))
-            return process._result(out, err)
+            return process._collect(_bytes(input))
 
     async def run_async(self, *arguments: str, input: bytes | str = b"") -> Result:
         """The same as :meth:`run`. Cancelling it ends the program."""
@@ -144,7 +165,10 @@ class Box:
         try:
             process = await asyncio.create_subprocess_exec(*run.line, env=run.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
-                out, err = await process.communicate(_bytes(input))
+                (out, err), _ = await asyncio.gather(
+                    asyncio.gather(_head_async(process.stdout, self._max_output), _head_async(process.stderr, self._max_output)),
+                    _feed_async(process.stdin, _bytes(input)),
+                )
             finally:
                 if process.returncode is None:
                     process.kill()
@@ -187,8 +211,7 @@ class Process:
     def wait(self) -> Result:
         """Closes the input and waits for the end. The result holds what was not read yet."""
         if self._ended is None:
-            out, err = self._popen.communicate()
-            self._result(out, err)
+            self._collect(b"")
         assert self._ended
         return self._ended
 
@@ -211,7 +234,19 @@ class Process:
                 pass
         self._run.close()
 
-    def _result(self, out: bytes, err: bytes) -> Result:
+    def _collect(self, data: bytes) -> Result:
+        most = self._run.max_output
+        if most is None:
+            out, err = self._popen.communicate(data)
+            return self._result((out, False), (err, False))
+        with ThreadPoolExecutor(3) as pool:
+            fed = pool.submit(_feed, self.stdin, data)
+            out, err = pool.map(lambda pipe: _head(pipe, most), (self.stdout, self.stderr))
+            self._popen.wait()
+            fed.result()
+        return self._result(out, err)
+
+    def _result(self, out: tuple[bytes, bool], err: tuple[bytes, bool]) -> Result:
         try:
             if self._terminated:
                 raise Terminated("terminated")
@@ -229,7 +264,8 @@ class _Run:
         self._directory = Path(tempfile.mkdtemp(prefix="nautra-"))  # for this user alone
         try:
             self._audit = self._directory / "audit.jsonl"
-            self.env = {**os.environ, **{s.name: s.value for s in box._secrets}}
+            self.max_output = box._max_output
+            self.env = {**_environment(), **{s.name: s.value for s in box._secrets}}
             self.line = [binary, "run", "--quiet", "--interactive", f"--audit={self._audit}", *box._options]
             # Other users of the machine can read a command line, so the variables go by a file. It cannot say a line break, or a space at the end.
             by_file = {k: v for k, v in box._env.items() if v == v.strip() and "\n" not in v and "\r" not in v}
@@ -243,7 +279,8 @@ class _Run:
             self.close()
             raise
 
-    def result(self, code: int, out: bytes, err: bytes) -> Result:
+    def result(self, code: int, out_: tuple[bytes, bool], err_: tuple[bytes, bool]) -> Result:
+        (out, more_out), (err, more_err) = out_, err_
         ended, refusals = None, []
         if self._audit.exists():
             for line in self._audit.read_bytes().splitlines():
@@ -257,10 +294,61 @@ class _Run:
         if ended is None or ended.get("decision") == "deny":
             said = [line.removeprefix("nautra: ") for line in err.decode("utf-8", "replace").splitlines() if line.startswith("nautra: ")]
             raise RunRefused("\n".join(said) or err.decode("utf-8", "replace").strip() or f"nautra ended with {code}")
-        return Result(code, out, err, bool(ended.get("timeout_hit")), tuple(refusals))
+        usage = Usage(ended.get("cpu_us", 0) / 1e6, ended.get("wall_us", 0) / 1e6, ended.get("memory_peak_bytes", 0))
+        return Result(code, out, err, bool(ended.get("timeout_hit")), tuple(refusals), more_out or more_err, usage)
 
     def close(self) -> None:
         shutil.rmtree(self._directory, ignore_errors=True)
+
+
+def _environment() -> dict[str, str]:
+    """What nautra itself reads of this process's variables. The others stay here: they may be secrets, and nautra has no use for them."""
+    return {k: v for k, v in os.environ.items() if k in ("HOME", "PATH", "TMPDIR") or k.startswith("NAUTRA_")}
+
+
+def _head(pipe: IO[bytes], most: int) -> tuple[bytes, bool]:
+    """The first of what comes, and whether there was more. All of it is read."""
+    kept, more = bytearray(), False
+    while piece := pipe.read(1 << 16):
+        room = most - len(kept)
+        kept += piece[:room]
+        more = more or len(piece) > room
+    return bytes(kept), more
+
+
+async def _head_async(pipe: asyncio.StreamReader, most: int | None) -> tuple[bytes, bool]:
+    if most is None:
+        return await pipe.read(), False
+    kept, more = bytearray(), False
+    while piece := await pipe.read(1 << 16):
+        room = most - len(kept)
+        kept += piece[:room]
+        more = more or len(piece) > room
+    return bytes(kept), more
+
+
+def _feed(pipe: IO[bytes], data: bytes) -> None:
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[pipe.write(view) :]
+    except (BrokenPipeError, ConnectionResetError):
+        pass  # the program need not read everything
+    finally:
+        try:
+            pipe.close()
+        except OSError:
+            pass
+
+
+async def _feed_async(pipe: asyncio.StreamWriter, data: bytes) -> None:
+    try:
+        pipe.write(data)
+        await pipe.drain()
+        pipe.close()
+        await pipe.wait_closed()
+    except (BrokenPipeError, ConnectionResetError):
+        pass
 
 
 def _bytes(data: bytes | str) -> bytes:
