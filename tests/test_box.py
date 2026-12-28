@@ -53,6 +53,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(Box(IMAGE, max_output=len(data)).run("cat", input=data).stdout, data)
         self.assertEqual(box.run("true", input=data).exit_code, 0)  # and an input nobody reads
 
+    def test_waits_for_nautra_once_its_output_has_ended(self):
+        # Between the end of its output and its own end nautra is not to be killed. This one takes its time there.
+        with tempfile.TemporaryDirectory() as d:
+            slow = Path(d, "nautra")
+            slow.write_text("""#!/bin/sh
+for a; do case $a in --audit=*) audit=${a#--audit=};; esac; done
+exec >&- 2>&-; sleep 0.5; echo '{"kind":"run","decision":"allow"}' > "$audit"; exit 3
+""")
+            slow.chmod(0o700)
+            for box in (Box(IMAGE, nautra=slow), Box(IMAGE, nautra=slow, max_output=10)):
+                self.assertEqual((box.run("x").exit_code, asyncio.run(box.run_async("x")).exit_code), (3, 3))
+
     def test_says_what_was_used(self):
         u = sh("i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done").usage
         self.assertTrue(0.01 < u.cpu <= u.wall and u.memory_peak > 1 << 20, u)

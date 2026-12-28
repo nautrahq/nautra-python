@@ -170,6 +170,7 @@ class Box:
                     asyncio.gather(_head_async(process.stdout, self._max_output), _head_async(process.stderr, self._max_output)),
                     _feed_async(process.stdin, _bytes(input)),
                 )
+                await process.wait()  # it may go on after it has closed its output
             finally:
                 if process.returncode is None:
                     process.kill()
