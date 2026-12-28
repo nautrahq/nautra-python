@@ -164,6 +164,7 @@ class Box:
         run = _Run(self, arguments)
         try:
             process = await asyncio.create_subprocess_exec(*run.line, env=run.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            assert process.stdin and process.stdout and process.stderr
             try:
                 (out, err), _ = await asyncio.gather(
                     asyncio.gather(_head_async(process.stdout, self._max_output), _head_async(process.stderr, self._max_output)),
@@ -237,8 +238,8 @@ class Process:
     def _collect(self, data: bytes) -> Result:
         most = self._run.max_output
         if most is None:
-            out, err = self._popen.communicate(data)
-            return self._result((out, False), (err, False))
+            all_out, all_err = self._popen.communicate(data)
+            return self._result((all_out, False), (all_err, False))
         with ThreadPoolExecutor(3) as pool:
             fed = pool.submit(_feed, self.stdin, data)
             out, err = pool.map(lambda pipe: _head(pipe, most), (self.stdout, self.stderr))
