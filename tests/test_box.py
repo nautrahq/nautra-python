@@ -40,6 +40,48 @@ class Tests(unittest.TestCase):
         data = bytes(range(256)) * 12000
         self.assertEqual(Box(IMAGE).run("cat", input=data).stdout, data)
 
+    def test_holds_no_more_output_than_it_is_told(self):
+        write = "head -c 5000000 /dev/zero; head -c 10 /dev/zero >&2; exit 3"
+        box = Box(IMAGE, max_output=1000)
+        with box.start("sh", "-c", write) as p:
+            waited = p.wait()
+        for r in (box.run("sh", "-c", write), waited, asyncio.run(box.run_async("sh", "-c", write))):
+            self.assertEqual((len(r.stdout), len(r.stderr), r.truncated, r.exit_code), (1000, 10, True, 3))  # it went on to its end
+        r = box.run("sh", "-c", "head -c 1000 /dev/zero")
+        self.assertEqual((len(r.stdout), r.truncated), (1000, False))
+        data = bytes(range(256)) * 12000
+        self.assertEqual(Box(IMAGE, max_output=len(data)).run("cat", input=data).stdout, data)
+        self.assertEqual(box.run("true", input=data).exit_code, 0)  # and an input nobody reads
+
+    def test_waits_for_nautra_once_its_output_has_ended(self):
+        # Between the end of its output and its own end nautra is not to be killed. This one takes its time there.
+        with tempfile.TemporaryDirectory() as d:
+            slow = Path(d, "nautra")
+            slow.write_text("""#!/bin/sh
+for a; do case $a in --audit=*) audit=${a#--audit=};; esac; done
+exec >&- 2>&-; sleep 0.5; echo '{"kind":"run","decision":"allow"}' > "$audit"; exit 3
+""")
+            slow.chmod(0o700)
+            for box in (Box(IMAGE, nautra=slow), Box(IMAGE, nautra=slow, max_output=10)):
+                self.assertEqual((box.run("x").exit_code, asyncio.run(box.run_async("x")).exit_code), (3, 3))
+
+    def test_says_what_was_used(self):
+        u = sh("i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done").usage
+        self.assertTrue(0.01 < u.cpu <= u.wall and u.memory_peak > 1 << 20, u)
+
+    def test_gives_nautra_only_the_variables_it_reads(self):
+        with tempfile.TemporaryDirectory() as d:
+            binary, said = Path(d, "nautra"), Path(d, "said")
+            binary.write_text(f"#!/bin/sh\nenv > {said}\n")
+            binary.chmod(0o700)
+            with mock.patch.dict(os.environ, {"DATABASE_PASSWORD": "kept here", "NAUTRA_NO_CACHE": "1"}):
+                with self.assertRaises(RunRefused):
+                    Box(IMAGE, nautra=binary, secrets=[Secret("TOKEN", "a.example", "given")]).run("true")
+            text = said.read_text()
+        self.assertNotIn("kept here", text)
+        for given in ("NAUTRA_NO_CACHE=1", "TOKEN=given", "HOME="):
+            self.assertIn(given, text)
+
     def test_talks_while_it_runs(self):
         with Box(IMAGE).start("sh", "-c", 'while read l; do echo "<$l>"; done') as p:
             for word in (b"one", b"two"):
